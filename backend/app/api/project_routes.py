@@ -456,8 +456,11 @@ def list_project_agent_events(project_id: str, limit: int = Query(40, ge=1, le=2
 
 
 @router.get("/incidents/{incident_id}/timeline")
-def get_incident_timeline(incident_id: str):
+def get_incident_timeline(incident_id: str, user: dict = Depends(get_current_user)):
     with db.connection() as conn:
+        inc_row = conn.execute("SELECT org_id FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        if inc_row and inc_row["org_id"] and inc_row["org_id"] != user["org_id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
         rows = conn.execute(
             """
             SELECT id, incident_id, project_id, agent_name, event_type, message, metadata_json, timestamp
@@ -474,7 +477,11 @@ def get_incident_timeline(incident_id: str):
 
 
 @router.get("/incidents/{incident_id}/repairs")
-def get_incident_repairs(incident_id: str):
+def get_incident_repairs(incident_id: str, user: dict = Depends(get_current_user)):
+    with db.connection() as conn:
+        inc_row = conn.execute("SELECT org_id FROM incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        if inc_row and inc_row["org_id"] and inc_row["org_id"] != user["org_id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     inc = incident_service.get_incident(incident_id)
     if not inc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found")

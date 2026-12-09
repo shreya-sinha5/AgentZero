@@ -157,6 +157,16 @@ def run_url_health_check(project_id: str, org_id: str, project_name: str, target
             message=alert.description or "Anomaly detected",
             severity=severity.value,
         )
+        # Automatically trigger multi-agent investigation when automation_level >= 2
+        with db.connection() as conn:
+            proj_row = conn.execute("SELECT automation_level FROM projects WHERE id = ?", (project_id,)).fetchone()
+            auto_level = int(proj_row["automation_level"]) if proj_row else 1
+        if auto_level >= 2 and inc.status.value == "DETECTED":
+            try:
+                from ..orchestration.workflow import orchestrator
+                orchestrator.run_investigation(inc.incident_id)
+            except Exception:
+                pass
 
     return {
         "project_id": project_id,
