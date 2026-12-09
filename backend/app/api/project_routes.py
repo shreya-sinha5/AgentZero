@@ -234,16 +234,60 @@ def connect_github(
     return _get_org_project(project_id, user["org_id"])
 
 
+_oauth_states: Dict[str, Dict[str, Any]] = {}
+
+
+class GithubOAuthCallbackRequest(BaseModel):
+    code: str
+    state: str
+    project_id: Optional[str] = None
+
+
 @router.get("/integrations/github/oauth/url")
 def get_github_oauth_url(user: dict = Depends(get_current_user)):
     client_id = os.environ.get("GITHUB_CLIENT_ID", "")
     redirect_uri = os.environ.get("GITHUB_REDIRECT_URI", "http://localhost:5173/onboarding")
-    state = secrets.token_urlsafe(16)
+    state = secrets.token_urlsafe(24)
+    _oauth_states[state] = {"user_id": user["id"], "org_id": user["org_id"], "expires_at": time.time() + 600}
     return {
         "configured": bool(client_id),
         "oauth_url": f"https://github.com/login/oauth/authorize?client_id={client_id}&redirect_uri={redirect_uri}&scope=repo&state={state}" if client_id else None,
         "state": state,
     }
+
+
+@router.post("/integrations/github/oauth/callback")
+def github_oauth_callback(body: GithubOAuthCallbackRequest, user: dict = Depends(get_current_user)):
+    entry = _oauth_states.pop(body.state, None)
+    if not entry or entry["expires_at"] < time.time() or entry["user_id"] != user["id"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired OAuth state")
+
+    client_id = os.environ.get("GITHUB_CLIENT_ID", "")
+    client_secret = os.environ.get("GITHUB_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="GitHub OAuth credentials not configured on server")
+
+    with httpx.Client(timeout=8.0) as client:
+        resp = client.post(
+            "https://github.com/login/oauth/access_token",
+            headers={"Accept": "application/json"},
+            data={"client_id": client_id, "client_secret": client_secret, "code": body.code},
+        )
+        token_data = resp.json()
+        access_token = token_data.get("access_token")
+        if not access_token:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to exchange GitHub OAuth code")
+
+    enc_token = encrypt_secret(access_token)
+    if body.project_id:
+        _get_org_project(body.project_id, user["org_id"])
+        with db.connection() as conn:
+            conn.execute(
+                "UPDATE projects SET github_token_enc = ? WHERE id = ? AND org_id = ?",
+                (enc_token, body.project_id, user["org_id"]),
+            )
+    db.record_audit(actor=user["email"], action="github.oauth_connected", target=body.project_id or user["org_id"], org_id=user["org_id"])
+    return {"status": "connected", "project_id": body.project_id}
 
 
 @router.get("/integrations/github/repositories")
@@ -520,6 +564,13 @@ def mark_notification_read(notification_id: str, user: dict = Depends(get_curren
     return {"status": "read", "notification_id": notification_id}
 
 
+@router.post("/stream/token")
+def issue_stream_token(user: dict = Depends(get_current_user)):
+    """Issue a short-lived (60s) token for SSE connections so long-lived JWTs stay out of URLs."""
+    from ..auth import create_stream_token
+    return {"stream_token": create_stream_token(user["id"], user["org_id"])}
+
+
 @router.get("/stream/projects/{project_id}")
 async def stream_project_events(project_id: str, token: str = Query(...)):
     """Server-Sent Events (SSE) stream for live dashboard updates."""
@@ -529,24 +580,31 @@ async def stream_project_events(project_id: str, token: str = Query(...)):
 
     async def event_generator():
         last_ts = time.time() - 5.0
-        while True:
-            with db.connection() as conn:
-                proj = conn.execute(
-                    "SELECT health_status, last_checked_at FROM projects WHERE id = ?",
-                    (project_id,),
-                ).fetchone()
-                events = conn.execute(
-                    "SELECT id, agent_name, event_type, message, timestamp FROM agent_events WHERE project_id = ? AND timestamp > ? ORDER BY timestamp ASC",
-                    (project_id, last_ts),
-                ).fetchall()
-            if events:
-                last_ts = events[-1]["timestamp"]
-            data = {
-                "health_status": proj["health_status"] if proj else "unknown",
-                "last_checked_at": proj["last_checked_at"] if proj else None,
-                "new_events": [dict(e) for e in events],
-            }
-            yield f"data: {json.dumps(data)}\n\n"
-            await asyncio.sleep(3.0)
+        ticks = 0
+        try:
+            while True:
+                with db.connection() as conn:
+                    proj = conn.execute(
+                        "SELECT health_status, last_checked_at FROM projects WHERE id = ?",
+                        (project_id,),
+                    ).fetchone()
+                    events = conn.execute(
+                        "SELECT id, agent_name, event_type, message, timestamp FROM agent_events WHERE project_id = ? AND timestamp > ? ORDER BY timestamp ASC",
+                        (project_id, last_ts),
+                    ).fetchall()
+                if events:
+                    last_ts = events[-1]["timestamp"]
+                data = {
+                    "health_status": proj["health_status"] if proj else "unknown",
+                    "last_checked_at": proj["last_checked_at"] if proj else None,
+                    "new_events": [dict(e) for e in events],
+                }
+                yield f"data: {json.dumps(data)}\n\n"
+                ticks += 1
+                if ticks % 5 == 0:
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(3.0)
+        finally:
+            pass
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

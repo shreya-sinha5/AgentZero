@@ -16,6 +16,17 @@ def test_api_health_check():
     assert res == {"status": "ok", "service": "agentzero-backend"}
 
 def test_alert_ingestion_and_query():
+    import uuid
+    from backend.app.api.auth_routes import RegisterRequest, register
+    reg = register(RegisterRequest(
+        email=f"ep_{uuid.uuid4().hex[:6]}@agentzero.dev",
+        name="Endpoint Tester",
+        password="password123",
+        organization_name="Endpoint Org",
+    ))
+    mock_user = reg["user"]
+    token = reg["access_token"]
+
     # 1. Ingest alert
     alert = AlertPayload(
         service="monitored-ecommerce",
@@ -25,13 +36,12 @@ def test_alert_ingestion_and_query():
         severity=IncidentSeverity.CRITICAL,
         description="High latency on checkout endpoint"
     )
-    res = ingest_alert(alert)
+    res = ingest_alert(alert, authorization=f"Bearer {token}")
     assert res["status"] == "received"
     inc_id = res["incident_id"]
     assert res["alerts_count"] >= 1
 
     # 2. Query incident
-    mock_user = {"id": "usr_test", "email": "test@agentzero.dev", "org_id": "org_test", "role": "Owner"}
     inc = get_incident(inc_id, user=mock_user)
     assert inc.incident_id == inc_id
     assert inc.service == "monitored-ecommerce"

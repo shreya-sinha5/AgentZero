@@ -15,11 +15,18 @@ from fastapi import Depends, HTTPException, Header, status
 from .database import db
 
 JWT_SECRET = os.environ.get("AGENTZERO_JWT_SECRET", "agentzero-dev-secret-change-in-prod")
+ENCRYPTION_SECRET = os.environ.get("AGENTZERO_ENCRYPTION_KEY", "agentzero-dev-enc-key-change-in-prod")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 
-_FERNET_KEY = base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode("utf-8")).digest())
+_FERNET_KEY = base64.urlsafe_b64encode(hashlib.sha256(ENCRYPTION_SECRET.encode("utf-8")).digest())
 _fernet = Fernet(_FERNET_KEY)
+
+
+def create_stream_token(user_id: str, org_id: str) -> str:
+    now = time.time()
+    payload = {"sub": user_id, "org_id": org_id, "scope": "sse", "iat": now, "exp": now + 60}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
 def encrypt_secret(plaintext: str) -> str:

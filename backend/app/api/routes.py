@@ -1,7 +1,9 @@
 """FastAPI REST API routes per Architecture Section 10."""
+import hashlib
+import json
 import time
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Dict, List, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import get_current_user, require_role
@@ -37,9 +39,26 @@ def _verify_incident_org(incident_id: str, org_id: str):
             raise HTTPException(status_code=403, detail="Access denied: incident belongs to another organization")
 
 
+_alert_rate_limits: Dict[str, List[float]] = {}
+
+
+def _check_rate_limit(key: str, max_per_minute: int = 60):
+    now = time.time()
+    window = [t for t in _alert_rate_limits.get(key, []) if now - t < 60.0]
+    if len(window) >= max_per_minute:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded for alert ingestion")
+    window.append(now)
+    _alert_rate_limits[key] = window
+
+
 @router.get("/dashboard/overview")
 def get_dashboard_overview(user: dict = Depends(get_current_user)):
-    incidents = incident_service.list_incidents()
+    with db.connection() as conn:
+        rows = conn.execute(
+            "SELECT payload_json FROM incidents WHERE org_id = ?",
+            (user["org_id"],),
+        ).fetchall()
+    incidents = [Incident.model_validate_json(r["payload_json"]) for r in rows]
     active = [i for i in incidents if i.status not in [IncidentStatus.RESOLVED, IncidentStatus.REJECTED]]
     resolved = [i for i in incidents if i.status == IncidentStatus.RESOLVED]
     
@@ -53,8 +72,32 @@ def get_dashboard_overview(user: dict = Depends(get_current_user)):
     }
 
 @router.post("/monitoring/alerts")
-def ingest_alert(alert: AlertPayload):
-    incident = incident_service.process_alert(alert)
+def ingest_alert(
+    alert: AlertPayload,
+    x_project_token: Optional[str] = Header(None, alias="X-Project-Token"),
+    authorization: Optional[str] = Header(None),
+):
+    project_id = None
+    org_id = None
+    if x_project_token and isinstance(x_project_token, str):
+        token_hash = hashlib.sha256(x_project_token.encode()).hexdigest()
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT pt.project_id, p.org_id FROM project_tokens pt JOIN projects p ON pt.project_id = p.id WHERE pt.token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=401, detail="Invalid project token")
+            project_id, org_id = row["project_id"], row["org_id"]
+    elif authorization and isinstance(authorization, str):
+        from ..auth import get_current_user
+        user = get_current_user(authorization)
+        org_id = user["org_id"]
+    else:
+        raise HTTPException(status_code=401, detail="Missing X-Project-Token or Bearer authorization")
+
+    _check_rate_limit(project_id or org_id or "default")
+    incident = incident_service.process_alert(alert, project_id=project_id, org_id=org_id)
     return {
         "status": "received",
         "incident_id": incident.incident_id,
@@ -65,7 +108,18 @@ def ingest_alert(alert: AlertPayload):
 @router.get("/incidents", response_model=List[Incident])
 def list_incidents(status: Optional[IncidentStatus] = Query(None), user: dict = Depends(get_current_user)):
     filter_status = status if isinstance(status, IncidentStatus) else None
-    return incident_service.list_incidents(status=filter_status)
+    with db.connection() as conn:
+        if filter_status:
+            rows = conn.execute(
+                "SELECT payload_json FROM incidents WHERE org_id = ? AND status = ? ORDER BY created_at DESC",
+                (user["org_id"], filter_status.value),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT payload_json FROM incidents WHERE org_id = ? ORDER BY created_at DESC",
+                (user["org_id"],),
+            ).fetchall()
+    return [Incident.model_validate_json(r["payload_json"]) for r in rows]
 
 @router.get("/incidents/{incident_id}", response_model=Incident)
 def get_incident(incident_id: str, user: dict = Depends(get_current_user)):

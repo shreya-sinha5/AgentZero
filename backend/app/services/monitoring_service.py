@@ -75,12 +75,12 @@ def run_url_health_check(project_id: str, org_id: str, project_name: str, target
     ssl_days: Optional[int] = None
 
     parsed = urlparse(target_url)
+    current_url = validate_target_url(target_url)
     if parsed.scheme == "https" and parsed.hostname:
         ssl_days = _get_ssl_days_remaining(parsed.hostname, parsed.port or 443)
 
     start = time.perf_counter()
     try:
-        current_url = validate_target_url(target_url)
         with httpx.Client(timeout=8.0, follow_redirects=False) as client:
             for _ in range(5):
                 resp = client.get(current_url)
@@ -162,11 +162,23 @@ def run_url_health_check(project_id: str, org_id: str, project_name: str, target
             proj_row = conn.execute("SELECT automation_level FROM projects WHERE id = ?", (project_id,)).fetchone()
             auto_level = int(proj_row["automation_level"]) if proj_row else 1
         if auto_level >= 2 and inc.status.value == "DETECTED":
-            try:
-                from ..orchestration.workflow import orchestrator
-                orchestrator.run_investigation(inc.incident_id)
-            except Exception:
-                pass
+            from ..orchestration.workflow import orchestrator
+            last_err = None
+            for attempt in range(1, 3):
+                try:
+                    orchestrator.run_investigation(inc.incident_id)
+                    last_err = None
+                    break
+                except Exception as exc:
+                    last_err = exc
+            if last_err is not None:
+                db.record_agent_event(
+                    agent_name="orchestrator",
+                    event_type="investigation_failed",
+                    message=f"Automated investigation failed for {inc.incident_id} after 2 attempts: {last_err}",
+                    project_id=project_id,
+                    incident_id=inc.incident_id,
+                )
 
     return {
         "project_id": project_id,
