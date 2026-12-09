@@ -123,6 +123,7 @@ Measure memory's value in the benchmark (research question 5): root-cause accura
 | 2026-11-23 | Memory = retrieval, not model training | Control and safety | Approved |
 | 2026-11-24 | Target repo locked to https://github.com/shreya-sinha5/AgentZero.git | User selection | Approved |
 | 2026-12-10 | Multi-tenant SaaS architecture with SQLite persistence, JWT auth, RBAC, and React+Vite+Tailwind frontend | Enables web-based onboarding, URL/GitHub connections, and live dashboards without CLI | Approved |
+| 2026-12-10 | Security audit hardened: org-scoped incidents/overview, token-authenticated alert ingestion, GitHub OAuth state+callback, strict SSRF (IPv4/IPv6/SSL/redirects), separated encryption key, and scoped SSE stream tokens | Enforces tenant isolation and production-grade security boundaries (26/26 tests passing) | Approved |
 
 ## Open Questions
 
