@@ -31,16 +31,17 @@ def test_alert_ingestion_and_query():
     assert res["alerts_count"] >= 1
 
     # 2. Query incident
-    inc = get_incident(inc_id)
+    mock_user = {"id": "usr_test", "email": "test@agentzero.dev", "org_id": "org_test", "role": "Owner"}
+    inc = get_incident(inc_id, user=mock_user)
     assert inc.incident_id == inc_id
     assert inc.service == "monitored-ecommerce"
     assert inc.status == IncidentStatus.DETECTED
 
     # 3. List incidents
-    incidents = list_incidents()
+    incidents = list_incidents(user=mock_user)
     assert len(incidents) >= 1
 
     # 4. Overview stats
-    overview = get_dashboard_overview()
+    overview = get_dashboard_overview(user=mock_user)
     assert overview["total_incidents"] >= 1
     assert overview["active_incidents"] >= 1

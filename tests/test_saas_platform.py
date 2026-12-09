@@ -77,9 +77,23 @@ def test_ssrf_protection():
         validate_target_url("http://169.254.169.254/latest/meta-data/")
 
     with pytest.raises(SSRFProtectionError):
+        validate_target_url("http://localhost:8001/health")
+
+    with pytest.raises(SSRFProtectionError):
+        validate_target_url("http://127.0.0.1:8000/health")
+
+    with pytest.raises(SSRFProtectionError):
         validate_target_url("file:///etc/passwd")
 
     assert validate_target_url("https://example.com") == "https://example.com"
+
+
+def test_encrypted_github_credentials():
+    from backend.app.auth import encrypt_secret, decrypt_secret
+    raw = "ghp_superSecretToken12345"
+    enc = encrypt_secret(raw)
+    assert enc != raw
+    assert decrypt_secret(enc) == raw
 
 
 def test_sdk_token_and_telemetry_ingestion():

@@ -1,4 +1,5 @@
 """Authentication, password hashing, JWT sessions, and RBAC dependencies."""
+import base64
 import hashlib
 import hmac
 import os
@@ -8,6 +9,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 import jwt
+from cryptography.fernet import Fernet
 from fastapi import Depends, HTTPException, Header, status
 
 from .database import db
@@ -15,6 +17,17 @@ from .database import db
 JWT_SECRET = os.environ.get("AGENTZERO_JWT_SECRET", "agentzero-dev-secret-change-in-prod")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
+
+_FERNET_KEY = base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode("utf-8")).digest())
+_fernet = Fernet(_FERNET_KEY)
+
+
+def encrypt_secret(plaintext: str) -> str:
+    return _fernet.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_secret(ciphertext: str) -> str:
+    return _fernet.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
 
 
 def hash_password(password: str) -> str:

@@ -1,9 +1,11 @@
 """FastAPI REST API routes per Architecture Section 10."""
 import time
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from ..auth import get_current_user, require_role
+from ..database import db
 from ..models import (
     AlertPayload, Incident, IncidentStatus, ApprovalDecision, DeploymentRecord
 )
@@ -25,8 +27,18 @@ class DeploymentRequestBody(BaseModel):
 class TransitionRequestBody(BaseModel):
     new_status: IncidentStatus
 
+def _verify_incident_org(incident_id: str, org_id: str):
+    with db.connection() as conn:
+        row = conn.execute(
+            "SELECT org_id FROM incidents WHERE incident_id = ?",
+            (incident_id,),
+        ).fetchone()
+        if row and row["org_id"] and row["org_id"] != org_id:
+            raise HTTPException(status_code=403, detail="Access denied: incident belongs to another organization")
+
+
 @router.get("/dashboard/overview")
-def get_dashboard_overview():
+def get_dashboard_overview(user: dict = Depends(get_current_user)):
     incidents = incident_service.list_incidents()
     active = [i for i in incidents if i.status not in [IncidentStatus.RESOLVED, IncidentStatus.REJECTED]]
     resolved = [i for i in incidents if i.status == IncidentStatus.RESOLVED]
@@ -51,19 +63,24 @@ def ingest_alert(alert: AlertPayload):
     }
 
 @router.get("/incidents", response_model=List[Incident])
-def list_incidents(status: Optional[IncidentStatus] = Query(None)):
+def list_incidents(status: Optional[IncidentStatus] = Query(None), user: dict = Depends(get_current_user)):
     filter_status = status if isinstance(status, IncidentStatus) else None
     return incident_service.list_incidents(status=filter_status)
 
 @router.get("/incidents/{incident_id}", response_model=Incident)
-def get_incident(incident_id: str):
+def get_incident(incident_id: str, user: dict = Depends(get_current_user)):
+    _verify_incident_org(incident_id, user["org_id"])
     inc = incident_service.get_incident(incident_id)
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
     return inc
 
 @router.post("/incidents/{incident_id}/investigate", response_model=Incident)
-def investigate_incident(incident_id: str):
+def investigate_incident(
+    incident_id: str,
+    user: dict = Depends(require_role("Owner", "Administrator", "Developer")),
+):
+    _verify_incident_org(incident_id, user["org_id"])
     try:
         return orchestrator.run_investigation(incident_id)
     except KeyError:
@@ -72,7 +89,8 @@ def investigate_incident(incident_id: str):
         raise HTTPException(status_code=400, detail=str(ex))
 
 @router.get("/repairs/{incident_id}")
-def get_repair_details(incident_id: str):
+def get_repair_details(incident_id: str, user: dict = Depends(get_current_user)):
+    _verify_incident_org(incident_id, user["org_id"])
     inc = incident_service.get_incident(incident_id)
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
@@ -85,7 +103,12 @@ def get_repair_details(incident_id: str):
     }
 
 @router.post("/incidents/{incident_id}/transition")
-def transition_incident(incident_id: str, body: TransitionRequestBody):
+def transition_incident(
+    incident_id: str,
+    body: TransitionRequestBody,
+    user: dict = Depends(require_role("Owner", "Administrator", "Developer")),
+):
+    _verify_incident_org(incident_id, user["org_id"])
     try:
         return incident_service.transition_incident(incident_id, body.new_status)
     except KeyError:
@@ -94,11 +117,16 @@ def transition_incident(incident_id: str, body: TransitionRequestBody):
         raise HTTPException(status_code=400, detail=str(ex))
 
 @router.post("/repairs/{incident_id}/approve")
-def approve_repair(incident_id: str, body: ApprovalRequestBody):
+def approve_repair(
+    incident_id: str,
+    body: ApprovalRequestBody,
+    user: dict = Depends(require_role("Owner", "Administrator")),
+):
+    _verify_incident_org(incident_id, user["org_id"])
     try:
         return incident_service.record_approval(
             incident_id=incident_id,
-            approver=body.approver,
+            approver=user["email"],
             decision="approved",
             comments=body.comments or ""
         )
@@ -108,11 +136,16 @@ def approve_repair(incident_id: str, body: ApprovalRequestBody):
         raise HTTPException(status_code=400, detail=str(ex))
 
 @router.post("/repairs/{incident_id}/reject")
-def reject_repair(incident_id: str, body: ApprovalRequestBody):
+def reject_repair(
+    incident_id: str,
+    body: ApprovalRequestBody,
+    user: dict = Depends(require_role("Owner", "Administrator")),
+):
+    _verify_incident_org(incident_id, user["org_id"])
     try:
         return incident_service.record_approval(
             incident_id=incident_id,
-            approver=body.approver,
+            approver=user["email"],
             decision="rejected",
             comments=body.comments or ""
         )
@@ -122,7 +155,11 @@ def reject_repair(incident_id: str, body: ApprovalRequestBody):
         raise HTTPException(status_code=400, detail=str(ex))
 
 @router.post("/deployments")
-def trigger_deployment(body: DeploymentRequestBody):
+def trigger_deployment(
+    body: DeploymentRequestBody,
+    user: dict = Depends(require_role("Owner", "Administrator")),
+):
+    _verify_incident_org(body.incident_id, user["org_id"])
     inc = incident_service.get_incident(body.incident_id)
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
@@ -136,7 +173,11 @@ def trigger_deployment(body: DeploymentRequestBody):
     )
 
 @router.post("/deployments/{incident_id}/rollback")
-def rollback_deployment(incident_id: str):
+def rollback_deployment(
+    incident_id: str,
+    user: dict = Depends(require_role("Owner", "Administrator")),
+):
+    _verify_incident_org(incident_id, user["org_id"])
     try:
         return incident_service.record_deployment(
             incident_id=incident_id,

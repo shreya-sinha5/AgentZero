@@ -1,6 +1,8 @@
 """Project, Connection, Monitoring, GitHub Integration, and Notification API routes."""
+import asyncio
 import hashlib
 import json
+import os
 import secrets
 import time
 import uuid
@@ -8,9 +10,10 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..auth import get_current_user, require_role
+from ..auth import decrypt_secret, encrypt_secret, get_current_user, require_role
 from ..database import db
 from ..models import AlertPayload, IncidentSeverity
 from ..services.incident_service import incident_service
@@ -211,7 +214,7 @@ def connect_github(
     user: dict = Depends(require_role("Owner", "Administrator", "Developer")),
 ):
     _get_org_project(project_id, user["org_id"])
-    token_hash = hashlib.sha256(body.github_token.encode()).hexdigest() if body.github_token else None
+    token_enc = encrypt_secret(body.github_token) if body.github_token else None
     with db.connection() as conn:
         conn.execute(
             """
@@ -219,7 +222,7 @@ def connect_github(
             SET github_repo = ?, github_branch = ?, github_token_enc = ?
             WHERE id = ? AND org_id = ?
             """,
-            (body.github_repo, body.github_branch, token_hash, project_id, user["org_id"]),
+            (body.github_repo, body.github_branch, token_enc, project_id, user["org_id"]),
         )
     db.record_agent_event(
         agent_name="connection_layer",
@@ -229,6 +232,18 @@ def connect_github(
     )
     db.record_audit(actor=user["email"], action="project.connect_github", target=project_id, org_id=user["org_id"])
     return _get_org_project(project_id, user["org_id"])
+
+
+@router.get("/integrations/github/oauth/url")
+def get_github_oauth_url(user: dict = Depends(get_current_user)):
+    client_id = os.environ.get("GITHUB_CLIENT_ID", "")
+    redirect_uri = os.environ.get("GITHUB_REDIRECT_URI", "http://localhost:5173/onboarding")
+    state = secrets.token_urlsafe(16)
+    return {
+        "configured": bool(client_id),
+        "oauth_url": f"https://github.com/login/oauth/authorize?client_id={client_id}&redirect_uri={redirect_uri}&scope=repo&state={state}" if client_id else None,
+        "state": state,
+    }
 
 
 @router.get("/integrations/github/repositories")
@@ -496,3 +511,35 @@ def mark_notification_read(notification_id: str, user: dict = Depends(get_curren
             (notification_id, user["org_id"]),
         )
     return {"status": "read", "notification_id": notification_id}
+
+
+@router.get("/stream/projects/{project_id}")
+async def stream_project_events(project_id: str, token: str = Query(...)):
+    """Server-Sent Events (SSE) stream for live dashboard updates."""
+    from ..auth import decode_access_token
+    payload = decode_access_token(token)
+    _get_org_project(project_id, payload["org_id"])
+
+    async def event_generator():
+        last_ts = time.time() - 5.0
+        while True:
+            with db.connection() as conn:
+                proj = conn.execute(
+                    "SELECT health_status, last_checked_at FROM projects WHERE id = ?",
+                    (project_id,),
+                ).fetchone()
+                events = conn.execute(
+                    "SELECT id, agent_name, event_type, message, timestamp FROM agent_events WHERE project_id = ? AND timestamp > ? ORDER BY timestamp ASC",
+                    (project_id, last_ts),
+                ).fetchall()
+            if events:
+                last_ts = events[-1]["timestamp"]
+            data = {
+                "health_status": proj["health_status"] if proj else "unknown",
+                "last_checked_at": proj["last_checked_at"] if proj else None,
+                "new_events": [dict(e) for e in events],
+            }
+            yield f"data: {json.dumps(data)}\n\n"
+            await asyncio.sleep(3.0)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")

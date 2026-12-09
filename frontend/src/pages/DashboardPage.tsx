@@ -52,9 +52,23 @@ export const DashboardPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (selectedProject) {
-      loadProjectData(selectedProject.id);
-    }
+    if (!selectedProject) return;
+    loadProjectData(selectedProject.id);
+
+    const token = localStorage.getItem('az_token');
+    if (!token) return;
+    const es = new EventSource(`/api/stream/projects/${selectedProject.id}?token=${encodeURIComponent(token)}`);
+    es.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.new_events && payload.new_events.length > 0) {
+          loadProjectData(selectedProject.id);
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
+    return () => es.close();
   }, [selectedProject?.id]);
 
   const handleHealthCheck = async () => {

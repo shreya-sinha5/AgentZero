@@ -1,11 +1,12 @@
 """URL-based health monitoring, SSRF protection, and telemetry recording."""
 import ipaddress
+import os
 import socket
 import ssl
 import time
 import uuid
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -19,7 +20,10 @@ class SSRFProtectionError(ValueError):
     pass
 
 
-def validate_target_url(url: str, allow_local_demo: bool = True) -> str:
+def validate_target_url(url: str, allow_local_demo: Optional[bool] = None) -> str:
+    if allow_local_demo is None:
+        allow_local_demo = os.environ.get("AGENTZERO_ALLOW_LOCAL_URLS", "false").lower() == "true"
+
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
         raise SSRFProtectionError("Only http and https URLs are supported")
@@ -27,15 +31,18 @@ def validate_target_url(url: str, allow_local_demo: bool = True) -> str:
         raise SSRFProtectionError("Invalid hostname in URL")
 
     hostname = parsed.hostname.lower()
-    # Always block cloud metadata endpoints
     if hostname in ("169.254.169.254", "metadata.google.internal"):
         raise SSRFProtectionError("Access to cloud metadata endpoints is forbidden")
 
     if not allow_local_demo:
+        if hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            raise SSRFProtectionError(f"Loopback hostname '{hostname}' is blocked")
         try:
-            ip = ipaddress.ip_address(socket.gethostbyname(hostname))
-            if ip.is_private or ip.is_loopback or ip.is_link_local:
-                raise SSRFProtectionError(f"Private or loopback IP '{ip}' is blocked")
+            addr_info = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+            for family, _, _, _, sockaddr in addr_info:
+                ip = ipaddress.ip_address(sockaddr[0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    raise SSRFProtectionError(f"Private, loopback, or reserved IP '{ip}' is blocked")
         except socket.gaierror:
             pass
 
@@ -73,8 +80,15 @@ def run_url_health_check(project_id: str, org_id: str, project_name: str, target
 
     start = time.perf_counter()
     try:
-        with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-            resp = client.get(target_url)
+        current_url = validate_target_url(target_url)
+        with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+            for _ in range(5):
+                resp = client.get(current_url)
+                if resp.is_redirect and "location" in resp.headers:
+                    next_url = urljoin(current_url, resp.headers["location"])
+                    current_url = validate_target_url(next_url)
+                    continue
+                break
             response_time_ms = round((time.perf_counter() - start) * 1000.0, 2)
             status_code = resp.status_code
             is_up = 200 <= resp.status_code < 400
