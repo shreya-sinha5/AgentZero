@@ -8,6 +8,7 @@ from ..models import (
 )
 from ..tools.gateway import gateway, ToolGateway
 from ..services.incident_service import incident_service
+from ..database import db
 
 def init_default_tools(gw: ToolGateway):
     """Register tool implementations into the Tool Gateway."""
@@ -112,6 +113,7 @@ class Orchestrator:
         # 1. State: DETECTED -> INVESTIGATING
         if inc.status == IncidentStatus.DETECTED:
             incident_service.transition_incident(incident_id, IncidentStatus.INVESTIGATING)
+        db.record_agent_event("orchestrator", "investigation_started", f"Started multi-agent investigation for {incident_id}", incident_id=incident_id)
 
         # 2. Diagnostic Agent Execution
         metric_data = self.gw.execute("diagnostic_agent", "query_metrics", {"query": inc.alerts[0].metric if inc.alerts else "latency"})

@@ -21,24 +21,27 @@ Autonomous multi-agent platform for software monitoring, root cause analysis, se
 
 ## Quick Start
 
-### 1. Verify Complete System
+### 1. Run Frontend (React + Vite)
 ```bash
-python scripts/verify_system.py
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173` in your browser.
+
+### 2. Run AgentZero Backend
+```bash
+python -m uvicorn backend.app.main:app --port 8000
 ```
 
-### 2. Run Tests
-```bash
-python -m pytest -v tests/
-```
-
-### 3. Run Monitored App
+### 3. Run Monitored Demo App
 ```bash
 python -m uvicorn monitored_app.app.main:app --port 8001
 ```
 
-### 4. Run AgentZero Backend
+### 4. Run Tests
 ```bash
-python -m uvicorn backend.app.main:app --port 8000
+python -m pytest -v tests/
 ```
 
 ### 5. Trigger Failure Simulations

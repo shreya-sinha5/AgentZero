@@ -66,7 +66,12 @@ class IncidentService:
         self._next_id: int = 1001
         self._dedupe_window_seconds: float = 600.0  # 10 minutes
 
-    def process_alert(self, alert: AlertPayload) -> Incident:
+    def process_alert(
+        self,
+        alert: AlertPayload,
+        project_id: Optional[str] = None,
+        org_id: Optional[str] = None,
+    ) -> Incident:
         """Deduplicate/group incoming alerts into an active incident or create a new one."""
         now = time.time()
         
@@ -105,7 +110,40 @@ class IncidentService:
             alerts=[alert]
         )
         self._incidents[inc_id] = incident
+        self._persist_incident(incident, project_id=project_id, org_id=org_id)
         return incident
+
+    def _persist_incident(
+        self,
+        incident: Incident,
+        project_id: Optional[str] = None,
+        org_id: Optional[str] = None,
+    ):
+        try:
+            from ..database import db
+            with db.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO incidents
+                    (incident_id, project_id, org_id, service, title, status, severity, failure_type, payload_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        incident.incident_id,
+                        project_id,
+                        org_id,
+                        incident.service,
+                        incident.title,
+                        incident.status.value,
+                        incident.severity.value,
+                        incident.failure_type.value,
+                        incident.model_dump_json(),
+                        incident.created_at,
+                        incident.updated_at,
+                    ),
+                )
+        except Exception:
+            pass
 
     def get_incident(self, incident_id: str) -> Optional[Incident]:
         return self._incidents.get(incident_id)
