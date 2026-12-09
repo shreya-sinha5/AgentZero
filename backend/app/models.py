@@ -106,6 +106,8 @@ class DeploymentRecord(BaseModel):
 
 class Incident(BaseModel):
     incident_id: str
+    org_id: Optional[str] = None
+    project_id: Optional[str] = None
     service: str
     title: str
     status: IncidentStatus = IncidentStatus.DETECTED

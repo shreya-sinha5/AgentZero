@@ -49,10 +49,11 @@ def validate_target_url(url: str, allow_local_demo: Optional[bool] = None) -> st
     return url.strip()
 
 
-def _get_ssl_days_remaining(hostname: str, port: int = 443) -> Optional[int]:
+def _get_ssl_days_remaining(hostname: str, port: int = 443, resolved_ip: Optional[str] = None) -> Optional[int]:
     try:
+        target_host = resolved_ip or hostname
         ctx = ssl.create_default_context()
-        with socket.create_connection((hostname, port), timeout=3.0) as sock:
+        with socket.create_connection((target_host, port), timeout=3.0) as sock:
             with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
                 cert = ssock.getpeercert()
                 if cert and "notAfter" in cert:
@@ -77,7 +78,12 @@ def run_url_health_check(project_id: str, org_id: str, project_name: str, target
     parsed = urlparse(target_url)
     current_url = validate_target_url(target_url)
     if parsed.scheme == "https" and parsed.hostname:
-        ssl_days = _get_ssl_days_remaining(parsed.hostname, parsed.port or 443)
+        resolved_ip = None
+        try:
+            resolved_ip = socket.getaddrinfo(parsed.hostname, parsed.port or 443)[0][4][0]
+        except Exception:
+            pass
+        ssl_days = _get_ssl_days_remaining(parsed.hostname, parsed.port or 443, resolved_ip=resolved_ip)
 
     start = time.perf_counter()
     try:

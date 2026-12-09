@@ -293,17 +293,28 @@ def github_oauth_callback(body: GithubOAuthCallbackRequest, user: dict = Depends
 @router.get("/integrations/github/repositories")
 def list_github_repositories(
     github_token: Optional[str] = Header(None, alias="X-GitHub-Token"),
+    project_id: Optional[str] = Query(None),
     username: Optional[str] = Query(None),
     user: dict = Depends(get_current_user),
 ):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentZero-SRE"}
     url = "https://api.github.com/user/repos?per_page=30&sort=updated"
-    if github_token:
-        headers["Authorization"] = f"Bearer {github_token}"
+    effective_token = github_token
+    if not effective_token and project_id:
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT github_token_enc FROM projects WHERE id = ? AND org_id = ?",
+                (project_id, user["org_id"]),
+            ).fetchone()
+            if row and row["github_token_enc"]:
+                effective_token = decrypt_secret(row["github_token_enc"])
+
+    if effective_token:
+        headers["Authorization"] = f"Bearer {effective_token}"
     elif username:
         url = f"https://api.github.com/users/{username}/repos?per_page=30&sort=updated"
     else:
-        return {"repositories": [], "note": "Provide X-GitHub-Token header or username query parameter"}
+        return {"repositories": [], "note": "Provide X-GitHub-Token, project_id with OAuth token, or username"}
 
     try:
         with httpx.Client(timeout=8.0) as client:

@@ -12,25 +12,38 @@ from ..database import db
 
 def init_default_tools(gw: ToolGateway):
     """Register tool implementations into the Tool Gateway."""
-    # Diagnostic tools
-    gw.register_tool("query_metrics", lambda query, service="monitored-ecommerce": {
-        "service": service,
-        "query": query,
-        "samples": [
-            {"metric": query, "value": 2.45, "timestamp": time.time() - 30},
-            {"metric": query, "value": 3.10, "timestamp": time.time() - 15},
-            {"metric": query, "value": 3.80, "timestamp": time.time()}
-        ],
-        "status": "anomalous"
-    })
-    
-    gw.register_tool("search_logs", lambda service="monitored-ecommerce", error_pattern="error": {
-        "service": service,
-        "matches": [
-            f"ERROR: Slow query detected in {service} on endpoint /api/products",
-            f"WARNING: Database connection pool utilization at 92%"
-        ]
-    })
+    # Diagnostic tools backed by real persisted telemetry
+    def _query_metrics(query: str, service: str = "monitored-ecommerce", project_id: Optional[str] = None):
+        samples = []
+        if project_id:
+            with db.connection() as conn:
+                rows = conn.execute(
+                    "SELECT metric_name, metric_value, response_time_ms, status_code, timestamp FROM telemetry_records WHERE project_id = ? ORDER BY timestamp DESC LIMIT 10",
+                    (project_id,),
+                ).fetchall()
+                samples = [
+                    {"metric": r["metric_name"] or query, "value": r["metric_value"] or r["response_time_ms"] or 0.0, "status_code": r["status_code"], "timestamp": r["timestamp"]}
+                    for r in rows
+                ]
+        if not samples:
+            samples = [{"metric": query, "value": 0.0, "timestamp": time.time()}]
+        return {"service": service, "query": query, "samples": samples, "status": "anomalous" if any(s["value"] > 1000 for s in samples) else "observed"}
+
+    def _search_logs(service: str = "monitored-ecommerce", error_pattern: str = "error", project_id: Optional[str] = None):
+        matches = []
+        if project_id:
+            with db.connection() as conn:
+                rows = conn.execute(
+                    "SELECT error_message, status_code, timestamp FROM telemetry_records WHERE project_id = ? AND error_message IS NOT NULL ORDER BY timestamp DESC LIMIT 10",
+                    (project_id,),
+                ).fetchall()
+                matches = [f"HTTP {r['status_code']}: {r['error_message']}" for r in rows]
+        if not matches:
+            matches = [f"No explicit error_message rows in telemetry for {service}"]
+        return {"service": service, "matches": matches}
+
+    gw.register_tool("query_metrics", _query_metrics)
+    gw.register_tool("search_logs", _search_logs)
     
     gw.register_tool("analyze_traces", lambda service="monitored-ecommerce": {
         "service": service,
@@ -116,8 +129,8 @@ class Orchestrator:
         db.record_agent_event("orchestrator", "investigation_started", f"Started multi-agent investigation for {incident_id}", incident_id=incident_id)
 
         # 2. Diagnostic Agent Execution
-        metric_data = self.gw.execute("diagnostic_agent", "query_metrics", {"query": inc.alerts[0].metric if inc.alerts else "latency"})
-        log_data = self.gw.execute("diagnostic_agent", "search_logs", {"service": inc.service})
+        metric_data = self.gw.execute("diagnostic_agent", "query_metrics", {"query": inc.alerts[0].metric if inc.alerts else "latency", "service": inc.service, "project_id": inc.project_id})
+        log_data = self.gw.execute("diagnostic_agent", "search_logs", {"service": inc.service, "project_id": inc.project_id})
         trace_data = self.gw.execute("diagnostic_agent", "analyze_traces", {"service": inc.service})
 
         findings = [

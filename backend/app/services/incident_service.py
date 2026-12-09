@@ -75,16 +75,20 @@ class IncidentService:
         """Deduplicate/group incoming alerts into an active incident or create a new one."""
         now = time.time()
         
-        # Check for existing active incident with same service & metric
+        # Check for existing active incident with same org, project, service & metric
         for inc in self._incidents.values():
-            if inc.service == alert.service and inc.status not in [
-                IncidentStatus.RESOLVED, IncidentStatus.FAILED, IncidentStatus.REJECTED
-            ]:
+            if (
+                inc.org_id == org_id
+                and inc.project_id == project_id
+                and inc.service == alert.service
+                and inc.status not in [IncidentStatus.RESOLVED, IncidentStatus.FAILED, IncidentStatus.REJECTED]
+            ):
                 # Check if recent alert with same metric exists
                 for prev in inc.alerts:
                     if prev.metric == alert.metric and (now - prev.timestamp) < self._dedupe_window_seconds:
                         inc.alerts.append(alert)
                         inc.updated_at = now
+                        self._persist_incident(inc, project_id=project_id, org_id=org_id)
                         return inc
 
         # Create new incident
@@ -100,6 +104,8 @@ class IncidentService:
 
         incident = Incident(
             incident_id=inc_id,
+            org_id=org_id,
+            project_id=project_id,
             service=alert.service,
             title=f"Anomaly detected on {alert.service}: {alert.metric} ({alert.observed_value} vs {alert.baseline_value})",
             status=IncidentStatus.DETECTED,
